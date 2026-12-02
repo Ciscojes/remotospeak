@@ -52,7 +52,7 @@ export function ProUpgradeModal({
           className="flex w-full items-center justify-center gap-2 rounded-2xl bg-indigo-600 px-4 py-3.5 text-xs font-bold text-white shadow-md transition hover:bg-indigo-700"
         >
           <Crown className="h-4 w-4" />
-          <span>Ver detalles de Plan Pro ($12 USD / mes)</span>
+          <span>Ver Pase 7 días ($5 USD) o Plan Pro ($12 USD)</span>
         </Link>
 
         <button
