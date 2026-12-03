@@ -352,22 +352,46 @@ export function useLocalStore() {
     notifySync();
   }, [loadLocalOnly]);
 
-  const activateSimulatedPro = useCallback(() => {
-    if (typeof window === "undefined") return;
-    const currentUsage = safeParse<UsageState>(
-      window.localStorage.getItem(USAGE_KEY),
-      createInitialUsageState()
-    );
-    const updated = normalizeUsageWindows({
-      ...currentUsage,
-      plan: "pro_simulated",
-    });
-    window.localStorage.setItem(USAGE_KEY, JSON.stringify(updated));
-    if (!user) {
+  const activateSimulatedPro = useCallback(
+    async (planKind: "pass_7d" | "pro_monthly" = "pro_monthly") => {
+      if (user && isSupabaseConfigured) {
+        try {
+          const res = await fetch("/api/checkout/sandbox", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ planKind }),
+          });
+          if (res.ok) {
+            setUsage((prev) =>
+              normalizeUsageWindows({
+                ...prev,
+                plan: "pro_simulated",
+              })
+            );
+            notifySync();
+            return true;
+          }
+        } catch {
+          // continúa al respaldo local si falla red
+        }
+      }
+
+      if (typeof window === "undefined") return false;
+      const currentUsage = safeParse<UsageState>(
+        window.localStorage.getItem(USAGE_KEY),
+        createInitialUsageState()
+      );
+      const updated = normalizeUsageWindows({
+        ...currentUsage,
+        plan: "pro_simulated",
+      });
+      window.localStorage.setItem(USAGE_KEY, JSON.stringify(updated));
       setUsage(updated);
-    }
-    notifySync();
-  }, [user]);
+      notifySync();
+      return true;
+    },
+    [isSupabaseConfigured, user]
+  );
 
   const resetFreeDiagnostic = useCallback(() => {
     if (typeof window === "undefined") return;

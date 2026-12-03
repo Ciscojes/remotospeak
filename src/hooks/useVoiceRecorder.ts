@@ -30,7 +30,9 @@ function detectSupportedMimeType(): string {
   return "";
 }
 
-export function useVoiceRecorder(onMaxDurationReached?: (audio: RecordedAudioPayload) => void) {
+export function useVoiceRecorder(
+  onMaxDurationReached?: (audio: RecordedAudioPayload) => void
+) {
   const [status, setStatus] = useState<RecorderStatus>("idle");
   const [elapsedSec, setElapsedSec] = useState(0);
   const [inputLevel, setInputLevel] = useState(0);
@@ -71,78 +73,124 @@ export function useVoiceRecorder(onMaxDurationReached?: (audio: RecordedAudioPay
     };
   }, [cleanupResources]);
 
-  const startMeter = useCallback((stream: MediaStream) => {
-    try {
-      const AudioCtx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext: typeof AudioContext })
-          .webkitAudioContext;
-      const ctx = new AudioCtx();
-      audioContextRef.current = ctx;
-
-      const source = ctx.createMediaStreamSource(stream);
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 256;
-      source.connect(analyser);
-
-      const dataArray = new Uint8Array(analyser.frequencyBinCount);
-
-      const updateLevel = () => {
-        if (!audioContextRef.current) return;
-        analyser.getByteFrequencyData(dataArray);
-        let sum = 0;
-        for (let i = 0; i < dataArray.length; i++) {
-          sum += dataArray[i];
+  /**
+   * Cadena limpia de procesamiento de voz (sin autoGainControl que infle ruido en las pausas):
+   * - High-pass 90 Hz: elimina zumbido eléctrico, aire acondicionado y golpes graves.
+   * - Low-pass 8000 Hz: recorta siseo agudo / ruido blanco de micrófonos integrados.
+   * - Compresor suave: evita saturación al hablar fuerte sin subir el piso de ruido en silencio.
+   */
+  const buildCleanVoicePipeline = useCallback(
+    async (rawStream: MediaStream): Promise<MediaStream> => {
+      try {
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext: typeof AudioContext })
+            .webkitAudioContext;
+        const ctx = new AudioCtx({ sampleRate: 48000 });
+        if (ctx.state === "suspended") {
+          await ctx.resume();
         }
-        const avg = sum / dataArray.length;
-        const normalized = Math.min(100, Math.round((avg / 90) * 100));
-        setInputLevel(normalized);
+        audioContextRef.current = ctx;
+
+        const source = ctx.createMediaStreamSource(rawStream);
+
+        const highPass = ctx.createBiquadFilter();
+        highPass.type = "highpass";
+        highPass.frequency.value = 90;
+        highPass.Q.value = 0.7;
+
+        const lowPass = ctx.createBiquadFilter();
+        lowPass.type = "lowpass";
+        lowPass.frequency.value = 8000;
+        lowPass.Q.value = 0.7;
+
+        const compressor = ctx.createDynamicsCompressor();
+        compressor.threshold.value = -24;
+        compressor.knee.value = 18;
+        compressor.ratio.value = 3;
+        compressor.attack.value = 0.005;
+        compressor.release.value = 0.2;
+
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 256;
+
+        source.connect(highPass);
+        highPass.connect(lowPass);
+        lowPass.connect(compressor);
+        compressor.connect(analyser);
+
+        const dataArray = new Uint8Array(analyser.frequencyBinCount);
+        const updateLevel = () => {
+          if (!audioContextRef.current) return;
+          analyser.getByteFrequencyData(dataArray);
+          let sum = 0;
+          for (let i = 0; i < dataArray.length; i++) {
+            sum += dataArray[i];
+          }
+          const avg = sum / dataArray.length;
+          // Puerta visual suave para que el silencio real marque 0
+          const normalized =
+            avg < 4 ? 0 : Math.min(100, Math.round((avg / 85) * 100));
+          setInputLevel(normalized);
+          animFrameRef.current = requestAnimationFrame(updateLevel);
+        };
         animFrameRef.current = requestAnimationFrame(updateLevel);
-      };
 
-      animFrameRef.current = requestAnimationFrame(updateLevel);
-    } catch {
-      // Si el navegador bloquea AudioContext secundario, la grabación igual continúa sin problema
-    }
-  }, []);
+        if (typeof ctx.createMediaStreamDestination === "function") {
+          const cleanDestination = ctx.createMediaStreamDestination();
+          compressor.connect(cleanDestination);
+          if (cleanDestination.stream.getAudioTracks().length > 0) {
+            return cleanDestination.stream;
+          }
+        }
 
-  const stopAndCollectAudio = useCallback((): Promise<RecordedAudioPayload | null> => {
-    return new Promise((resolve) => {
-      const recorder = mediaRecorderRef.current;
-      if (!recorder || recorder.state === "inactive") {
-        cleanupResources();
-        setStatus("idle");
-        resolve(null);
-        return;
+        return rawStream;
+      } catch {
+        return rawStream;
       }
+    },
+    []
+  );
 
-      recorder.onstop = () => {
-        const finalMime = recorder.mimeType || mimeTypeRef.current || "audio/webm";
-        const blob = new Blob(chunksRef.current, { type: finalMime });
-        const durationSec = Math.max(1, elapsedRef.current);
-
-        chunksRef.current = [];
-        mediaRecorderRef.current = null;
-        cleanupResources();
-        setStatus("idle");
-        setElapsedSec(0);
-        elapsedRef.current = 0;
-
-        if (blob.size === 0) {
+  const stopAndCollectAudio =
+    useCallback((): Promise<RecordedAudioPayload | null> => {
+      return new Promise((resolve) => {
+        const recorder = mediaRecorderRef.current;
+        if (!recorder || recorder.state === "inactive") {
+          cleanupResources();
+          setStatus("idle");
           resolve(null);
           return;
         }
 
-        resolve({
-          blob,
-          mimeType: finalMime,
-          durationSec,
-        });
-      };
+        recorder.onstop = () => {
+          const finalMime =
+            recorder.mimeType || mimeTypeRef.current || "audio/webm";
+          const blob = new Blob(chunksRef.current, { type: finalMime });
+          const durationSec = Math.max(1, elapsedRef.current);
 
-      recorder.stop();
-    });
-  }, [cleanupResources]);
+          chunksRef.current = [];
+          mediaRecorderRef.current = null;
+          cleanupResources();
+          setStatus("idle");
+          setElapsedSec(0);
+          elapsedRef.current = 0;
+
+          if (blob.size === 0) {
+            resolve(null);
+            return;
+          }
+
+          resolve({
+            blob,
+            mimeType: finalMime,
+            durationSec,
+          });
+        };
+
+        recorder.stop();
+      });
+    }, [cleanupResources]);
 
   const startRecording = useCallback(async () => {
     setErrorEs(null);
@@ -159,24 +207,32 @@ export function useVoiceRecorder(onMaxDurationReached?: (audio: RecordedAudioPay
     }
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
+      // IMPORTANTE: autoGainControl: false evita que el micrófono infle ruido blanco cuando haces pausas para pensar.
+      // echoCancellation: false evita el filtrado telefónico metálico porque no hay audio reproduciéndose al grabar.
+      const rawStream = await navigator.mediaDevices.getUserMedia({
         audio: {
-          echoCancellation: true,
+          channelCount: 1,
+          sampleRate: 48000,
           noiseSuppression: true,
-          autoGainControl: true,
+          autoGainControl: false,
+          echoCancellation: false,
         },
       });
-      streamRef.current = stream;
+      streamRef.current = rawStream;
       chunksRef.current = [];
       elapsedRef.current = 0;
       setElapsedSec(0);
 
+      const cleanStream = await buildCleanVoicePipeline(rawStream);
       const detectedMime = detectSupportedMimeType();
       mimeTypeRef.current = detectedMime || "audio/webm";
 
-      const recorder = detectedMime
-        ? new MediaRecorder(stream, { mimeType: detectedMime })
-        : new MediaRecorder(stream);
+      const recorderOptions: MediaRecorderOptions = {
+        audioBitsPerSecond: 128000,
+        ...(detectedMime ? { mimeType: detectedMime } : {}),
+      };
+
+      const recorder = new MediaRecorder(cleanStream, recorderOptions);
 
       recorder.ondataavailable = (event: BlobEvent) => {
         if (event.data && event.data.size > 0) {
@@ -184,11 +240,10 @@ export function useVoiceRecorder(onMaxDurationReached?: (audio: RecordedAudioPay
         }
       };
 
-      // Recolectamos fragmentos cada 500ms, NUNCA cortamos por silencio
-      recorder.start(500);
+      // Grabación continua limpia; se empaqueta al pausar/terminar sin microcortes de 500ms
+      recorder.start(1000);
       mediaRecorderRef.current = recorder;
       setStatus("recording");
-      startMeter(stream);
 
       timerRef.current = setInterval(() => {
         if (mediaRecorderRef.current?.state === "recording") {
@@ -211,7 +266,12 @@ export function useVoiceRecorder(onMaxDurationReached?: (audio: RecordedAudioPay
         "No pudimos acceder a tu micrófono. Revisa el permiso del navegador o usa el modo de texto."
       );
     }
-  }, [cleanupResources, onMaxDurationReached, startMeter, stopAndCollectAudio]);
+  }, [
+    buildCleanVoicePipeline,
+    cleanupResources,
+    onMaxDurationReached,
+    stopAndCollectAudio,
+  ]);
 
   const pauseRecording = useCallback(() => {
     const recorder = mediaRecorderRef.current;
