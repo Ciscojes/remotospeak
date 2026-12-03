@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { BookmarkCheck, Crown, Mic, User } from "lucide-react";
 import { UsageBadge } from "./UsageBadge";
+import { InstallPwaBanner } from "./InstallPwaBanner";
 import { useLocalStore } from "@/hooks/useLocalStore";
 
 export function MobileShell({ children }: { children: React.ReactNode }) {
@@ -56,6 +57,9 @@ export function MobileShell({ children }: { children: React.ReactNode }) {
         </Link>
         <UsageBadge />
       </header>
+
+      {/* Banner inteligente para instalar la PWA en Android / iPhone */}
+      <InstallPwaBanner />
 
       {/* Contenido principal */}
       <main className="flex-1 px-4 pb-28 pt-4">{children}</main>
