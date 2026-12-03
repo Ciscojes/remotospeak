@@ -1,5 +1,7 @@
 # RemotoSpeak
 
+🌐 **Aplicación en vivo (Producción HTTPS / PWA):** [https://remotospeak.vercel.app](https://remotospeak.vercel.app)
+
 Simulador por voz *mobile-first* (PWA) para que profesionales de Latinoamérica (inglés B1/B2) practiquen entrevistas laborales y reuniones diarias en inglés a su propio ritmo (con **botón de grabación 100% manual** que nunca interrumpe pausas para pensar), recibiendo correcciones en español sencillo y audio nativo de su propia respuesta mejorada.
 
 ## 1. Configuración de IA (`.env.local`)
