@@ -168,7 +168,11 @@ export async function POST(req: NextRequest) {
     ]);
 
     if (activateEvents.has(eventName)) {
-      const is7DayPass = planKind === "pass_7d";
+      const isOneTimePolarPurchase =
+        provider === "polar" &&
+        eventName === "order.paid" &&
+        !payload?.data?.subscription_id;
+      const is7DayPass = planKind === "pass_7d" || isOneTimePolarPurchase;
       const expiresAt = is7DayPass
         ? new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString()
         : null;
